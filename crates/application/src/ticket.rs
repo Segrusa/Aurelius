@@ -845,13 +845,15 @@ impl CommandService {
         })
     }
 
-    /// `project.update`: a project's own dispatcher (B5). A board member, as for the company's.
+    /// `project.update`: a project's own dispatcher (B5), styleguide and default branch. A
+    /// board member, as for the company's.
     pub(crate) fn update_project(&self, ctx: &CommandContext, envelope: &CommandEnvelope, hash: String, cmd: &UpdateProject) -> Result<Committed, AppError> {
         let by = Actor::BoardMember { user_id: require_board_member(ctx)? };
         let cmd = cmd.clone();
         let dispatcher = cmd.dispatcher.map(|d| d.employee_id);
         let styleguide = cmd.styleguide_url.as_deref().map(|u| ticket::valid_artifact_url("styleguide_url", u)).transpose().map_err(domain_error)?;
-        if dispatcher.is_none() && styleguide.is_none() {
+        let default_branch = cmd.default_branch.as_deref().map(aurelius_domain::project::valid_branch_name).transpose().map_err(domain_error)?;
+        if dispatcher.is_none() && styleguide.is_none() && default_branch.is_none() {
             return Err(domain_error(DomainError::Required { field: "a field to change".into() }));
         }
         let expected = envelope.expected_version;
@@ -869,14 +871,15 @@ impl CommandService {
             if let Some(employee) = dispatcher.flatten() {
                 check!(check_employee(tx, employee)?);
             }
-            let version = company_store::update_project(tx, cmd.project_id, dispatcher, styleguide.as_ref().map(|s| s.as_deref()))?;
+            let version = company_store::update_project(tx, cmd.project_id, dispatcher, styleguide.as_ref().map(|s| s.as_deref()), default_branch.as_ref().map(|b| b.as_deref()))?;
             let mut e = Events::new(&base, "project", cmd.project_id.to_string(), Some(cmd.project_id), version - 1);
             let mut payload = json!({ "by": by });
             if let Some(dispatcher) = dispatcher {
                 payload["dispatcher_employee_id"] = json!(dispatcher);
             }
-            if styleguide.is_some() {
-                payload["changed"] = json!(["styleguide"]);
+            let changed: Vec<&str> = [styleguide.is_some().then_some("styleguide"), default_branch.is_some().then_some("default_branch")].into_iter().flatten().collect();
+            if !changed.is_empty() {
+                payload["changed"] = json!(changed);
             }
             e.push(tx, EventKind::ProjectUpdated, payload)?;
             Ok(Ok((CommandResult::ProjectUpdated { project_id: cmd.project_id, version }, e.notices)))

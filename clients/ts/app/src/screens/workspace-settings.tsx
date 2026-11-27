@@ -21,7 +21,15 @@ import { toast } from "../ui/toast";
 import { Confirm, FormDialog, failureOf } from "./org-kit";
 import { useFolderChooser } from "./run-tools";
 import { Row } from "./settings-kit";
-import { archiveConfirmed, descriptionCounter, dispatcherWarning, nameSavable } from "./workspace-settings-logic";
+import {
+  archiveConfirmed,
+  branchSavable,
+  branchSaved,
+  DEFAULT_BRANCH_FEATURE,
+  descriptionCounter,
+  dispatcherWarning,
+  nameSavable,
+} from "./workspace-settings-logic";
 
 // Selector takes no empty value, so "the company's default dispatcher" needs a word of its own.
 const COMPANY_DEFAULT = "company-default";
@@ -361,6 +369,7 @@ function Folder({
           <p {...stylex.props(styles.warn)}>◆ Choose a folder before you start a coding ticket.</p>
         )}
       </Wide>
+      <DefaultBranch project={project} />
       {changing ? (
         <Confirm
           title="Change the folder?"
@@ -375,6 +384,67 @@ function Folder({
       ) : null}
       {folders.dialog}
     </Group>
+  );
+}
+
+/** The branch new sessions and tickets start from and Aurelius merges into; empty: main, else master. */
+function DefaultBranch({ project }: { project: ProjectSummary }) {
+  const connection = useConnection();
+  const { features } = useLinkState();
+  const { write } = useWrite();
+  const saved = project.default_branch ?? "";
+  const [draft, setDraft] = useState(saved);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // A save elsewhere brings the field back to what is stored.
+  useEffect(() => setDraft(saved), [saved]);
+  if (!features.includes(DEFAULT_BRANCH_FEATURE)) return null;
+  const dirty = branchSavable(draft, saved);
+  const save = async () => {
+    if (busy || !dirty) return;
+    setBusy(true);
+    const result = await write(
+      () =>
+        connection.write("project.update", { project_id: project.id, default_branch: draft.trim() }, { retry: false }),
+      branchSaved(draft),
+    );
+    setBusy(false);
+    setProblem(result === "ok" ? null : result === "conflict" ? CONFLICT : result);
+  };
+  return (
+    <Row
+      title="Default branch"
+      hint="New sessions and tickets start from this branch, and merges go into it. Leave it empty for main (or master)."
+    >
+      <span {...stylex.props(styles.field)}>
+        <TextInput
+          label="Default branch"
+          isLabelHidden
+          size="sm"
+          width="100%"
+          placeholder="main"
+          value={draft}
+          onChange={(value) => {
+            setDraft(value);
+            setProblem(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void save();
+          }}
+        />
+      </span>
+      {dirty ? (
+        <>
+          <Button size="sm" variant="ghost" label="Undo" onClick={() => setDraft(saved)} />
+          <Button size="sm" variant="primary" label="Save" isDisabled={busy} onClick={() => void save()} />
+        </>
+      ) : null}
+      {problem ? (
+        <p role="alert" {...stylex.props(styles.err)}>
+          {problem}
+        </p>
+      ) : null}
+    </Row>
   );
 }
 

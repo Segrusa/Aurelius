@@ -65,6 +65,11 @@ pub struct UpdateProject {
     /// (`ticket::valid_artifact_url`, feature `design_links`); an empty text clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub styleguide_url: Option<String>,
+    /// The workspace's default branch (feature `default_branch`): new worktrees start
+    /// from it, merges go into it, the Code tab compares with it. An empty text clears it
+    /// (main, else master). `project::valid_branch_name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 impl UpdateCompany {

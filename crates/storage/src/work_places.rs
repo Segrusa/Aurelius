@@ -18,6 +18,8 @@ pub struct WorkPlace {
     pub branch: String,
     /// The branch a new `branch` starts from; none: the project's main.
     pub base: Option<String>,
+    /// The workspace's own default branch (its "main"); none: main, else master.
+    pub main: Option<String>,
     /// The daemon may make the worktree now (a quick task only while its employee works on it).
     pub make: bool,
     pub kind: PlaceKind,
@@ -73,14 +75,14 @@ pub fn of_session(
     let Some(session) = crate::work_sessions::of_conversation(conn, conversation)? else {
         return Ok(None);
     };
-    let folder: Option<String> = conn
+    let (folder, main): (Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT folder FROM projects WHERE id = ?1",
+            "SELECT folder, default_branch FROM projects WHERE id = ?1",
             [session.project.to_string()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
-        .flatten();
+        .unwrap_or_default();
     let Some(repo) = git_repo(folder) else {
         return Ok(None);
     };
@@ -100,16 +102,18 @@ pub fn of_session(
         worktree,
         branch,
         base: None,
+        main,
         make: true,
         kind: PlaceKind::Session { moves },
     }))
 }
 
-/// parent, ticket id, number, kind, column kind, archived, employee name, project folder.
-type TaskSql = (Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>);
+/// parent, ticket id, number, kind, column kind, archived, employee name, project folder,
+/// default branch.
+type TaskSql = (Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>);
 
-/// number, kind, project folder, column kind, archived.
-type TicketSql = (i64, String, Option<String>, String, Option<i64>);
+/// number, kind, project folder, column kind, archived, default branch.
+type TicketSql = (i64, String, Option<String>, String, Option<i64>, Option<String>);
 
 /// One task and what decides its place.
 struct TaskRow {
@@ -117,22 +121,23 @@ struct TaskRow {
     ticket: Option<(TicketId, u32, bool, bool)>,
     employee: Option<String>,
     folder: Option<String>,
+    main: Option<String>,
 }
 
 fn task_row(conn: &Connection, task: TaskId) -> Result<Option<TaskRow>, StorageError> {
     let row: Option<TaskSql> = conn
         .query_row(
-            "SELECT t.parent_task_id, k.id, k.number, k.kind, c.kind, k.archived_at_ms, e.name, p.folder
+            "SELECT t.parent_task_id, k.id, k.number, k.kind, c.kind, k.archived_at_ms, e.name, p.folder, p.default_branch
              FROM tasks t JOIN projects p ON p.id = t.project_id
              LEFT JOIN tickets k ON k.id = t.ticket_id LEFT JOIN board_columns c ON c.id = k.column_id
              LEFT JOIN employees e ON e.id = t.employee_id
              WHERE t.id = ?1",
             [task.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
         )
         .optional()?;
     Ok(row.map(
-        |(parent, ticket, number, kind, column, archived, employee, folder)| {
+        |(parent, ticket, number, kind, column, archived, employee, folder, main)| {
             let ticket = match (ticket.and_then(|t| TicketId::parse(&t).ok()), number) {
                 (Some(id), Some(n)) => {
                     let quick = kind.as_deref() == Some("quick");
@@ -151,6 +156,7 @@ fn task_row(conn: &Connection, task: TaskId) -> Result<Option<TaskRow>, StorageE
                 ticket,
                 employee,
                 folder,
+                main,
             }
         },
     ))
@@ -175,16 +181,18 @@ pub fn of_task(
             worktree: names::task_worktree(worktrees, task),
             branch: names::task_branch(task),
             base: None,
+            main: row.main,
             make: true,
             kind: PlaceKind::Task,
         },
         (Some((ticket, number, quick, working)), None) => {
-            root_place(repo, worktrees, ticket, number, quick, working)
+            root_place(repo, row.main, worktrees, ticket, number, quick, working)
         }
         (Some((ticket, number, _, _)), Some(parent)) => WorkPlace {
             worktree: names::part_worktree(worktrees, number, task),
             branch: names::part_branch(number, row.employee.as_deref().unwrap_or_default(), task),
             base: parent_branch(conn, parent)?,
+            main: row.main,
             repo,
             make: true,
             kind: PlaceKind::Part { ticket, number },
@@ -195,6 +203,7 @@ pub fn of_task(
 
 fn root_place(
     repo: PathBuf,
+    main: Option<String>,
     worktrees: &Path,
     ticket: TicketId,
     number: u32,
@@ -206,6 +215,7 @@ fn root_place(
         worktree: names::ticket_worktree(worktrees, number),
         branch: root_branch(number, quick),
         base: None,
+        main,
         make: !quick || working,
         kind: PlaceKind::Ticket {
             ticket,
@@ -245,13 +255,13 @@ pub fn of_ticket(
 ) -> Result<Option<WorkPlace>, StorageError> {
     let row: Option<TicketSql> = conn
         .query_row(
-            "SELECT k.number, k.kind, p.folder, c.kind, k.archived_at_ms FROM tickets k JOIN projects p ON p.id = k.project_id
+            "SELECT k.number, k.kind, p.folder, c.kind, k.archived_at_ms, p.default_branch FROM tickets k JOIN projects p ON p.id = k.project_id
              JOIN board_columns c ON c.id = k.column_id WHERE k.id = ?1",
             [ticket.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
-    let Some((number, kind, folder, column, archived)) = row else {
+    let Some((number, kind, folder, column, archived, main)) = row else {
         return Ok(None);
     };
     let Some(repo) = git_repo(folder) else {
@@ -264,6 +274,7 @@ pub fn of_ticket(
         );
     Ok(Some(root_place(
         repo,
+        main,
         worktrees,
         ticket,
         number as u32,

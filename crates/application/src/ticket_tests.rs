@@ -145,7 +145,7 @@ fn every_ticket_board_and_company_write_needs_a_board_member() {
         Command::ArchiveTicket(ticket::ArchiveTicket { ticket_id: ticket }),
         Command::UpdateBoardColumns(ticket::UpdateBoardColumns { columns: vec![] }),
         Command::UpdateCompany(UpdateCompany { name: Some("Acme".into()), dispatcher: None, tester: None }),
-        Command::UpdateProject(UpdateProject { styleguide_url: None, project_id: s.project, dispatcher: Some(SetDispatcher { employee_id: None }) }),
+        Command::UpdateProject(UpdateProject { styleguide_url: None, default_branch: None, project_id: s.project, dispatcher: Some(SetDispatcher { employee_id: None }) }),
         Command::SetTicketResponsible(ticket::SetTicketResponsible { ticket_id: ticket, responsible_user_id: None }),
         Command::FollowTicket(ticket::FollowTicket { ticket_id: ticket, on: true }),
         Command::EditMessage(aurelius_domain::group_chat::EditMessage { message_id: aurelius_domain::MessageId::new(), text: "x".into(), confirm_secret: false }),
@@ -335,14 +335,29 @@ fn a_ticket_keeps_its_design_link_until_it_is_cleared() {
 #[test]
 fn a_project_takes_a_styleguide_link_without_changing_its_dispatcher() {
     let s = setup();
-    let update = |url: &str| Command::UpdateProject(UpdateProject { styleguide_url: Some(url.into()), project_id: s.project, dispatcher: None });
-    assert!(run(&s, Command::UpdateProject(UpdateProject { styleguide_url: None, project_id: s.project, dispatcher: None })).is_err(), "nothing to change");
+    let update = |url: &str| Command::UpdateProject(UpdateProject { styleguide_url: Some(url.into()), default_branch: None, project_id: s.project, dispatcher: None });
+    assert!(run(&s, Command::UpdateProject(UpdateProject { styleguide_url: None, default_branch: None, project_id: s.project, dispatcher: None })).is_err(), "nothing to change");
     assert_eq!(run(&s, update("https://example.com")).unwrap_err().code, ErrorCode::Validation);
     run(&s, update("https://claude.ai/artifact/abc")).unwrap();
     let styleguide = |s: &Setup| s.service.store().read(|c| aurelius_storage::company::project_styleguide(c, s.project)).unwrap();
     assert_eq!(styleguide(&s).as_deref(), Some("https://claude.ai/artifact/abc"));
     run(&s, update("  ")).unwrap();
     assert_eq!(styleguide(&s), None, "cleared");
+}
+
+#[test]
+fn a_project_takes_a_default_branch_that_git_would_accept_and_an_empty_one_clears_it() {
+    let s = setup();
+    let update = |branch: &str| Command::UpdateProject(UpdateProject { styleguide_url: None, default_branch: Some(branch.into()), project_id: s.project, dispatcher: None });
+    let default_branch = |s: &Setup| s.service.store().read(|c| aurelius_storage::company::project_default_branch(c, s.project)).unwrap();
+    assert_eq!(run(&s, update("-Xours")).unwrap_err().code, ErrorCode::Validation);
+    assert_eq!(default_branch(&s), None, "nothing stored");
+    run(&s, update(" develop ")).unwrap();
+    assert_eq!(default_branch(&s).as_deref(), Some("develop"));
+    let listed = s.service.store().read(|c| aurelius_storage::queries::list_projects(c, &|_| None)).unwrap();
+    assert_eq!(listed.iter().find(|p| p.id == s.project).and_then(|p| p.default_branch.as_deref()), Some("develop"), "the workspace list shows it");
+    run(&s, update("")).unwrap();
+    assert_eq!(default_branch(&s), None, "cleared: main again");
 }
 
 #[test]
@@ -414,7 +429,7 @@ fn the_dispatcher_is_set_on_the_company_and_per_project() {
 
     // project.update sets a dispatcher too, so it needs a board member as well (m3).
     let project = s.project;
-    let update = |who: Option<EmployeeId>| Command::UpdateProject(UpdateProject { styleguide_url: None, project_id: project, dispatcher: Some(SetDispatcher { employee_id: who }) });
+    let update = |who: Option<EmployeeId>| Command::UpdateProject(UpdateProject { styleguide_url: None, default_branch: None, project_id: project, dispatcher: Some(SetDispatcher { employee_id: who }) });
     assert_eq!(run_as(&s, None, update(Some(forge)), None).unwrap_err().code, ErrorCode::BoardMemberRequired);
     let done = run(&s, update(Some(forge))).unwrap();
     assert!(matches!(done, CommandResult::ProjectUpdated { version: 2, .. }), "{done:?}");

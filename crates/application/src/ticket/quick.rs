@@ -139,6 +139,8 @@ pub struct QuickRepo {
     pub number: u32,
     /// The project's folder: the repository whose main the branch goes into.
     pub folder: PathBuf,
+    /// The workspace's own default branch (the "main" it goes into); none: main, else master.
+    pub main: Option<String>,
     pub branch: String,
     pub worktree: PathBuf,
     /// The title, for the merge commit's message.
@@ -169,11 +171,16 @@ impl CommandService {
                     return Ok(None);
                 }
                 let Some(folder) = store::project_folder(c, ticket)? else { return Ok(None) };
-                let title: String = c.query_row("SELECT title FROM tickets WHERE id = ?1", [ticket.to_string()], |r| r.get(0))?;
+                let (title, main): (String, Option<String>) = c.query_row(
+                    "SELECT k.title, p.default_branch FROM tickets k JOIN projects p ON p.id = k.project_id WHERE k.id = ?1",
+                    [ticket.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
                 Ok(Some(QuickRepo {
                     ticket,
                     number: state.number,
                     folder: PathBuf::from(folder),
+                    main,
                     branch: ticket::quick_branch(state.number),
                     worktree: worktree_path(&root, state.number),
                     title,

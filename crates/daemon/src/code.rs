@@ -61,7 +61,8 @@ pub async fn view(shared: &Arc<Shared>, project: ProjectId) -> Result<CodeView, 
     if !repo.is_dir() {
         return Ok(problem(project, folder.clone(), format!("The project's folder {folder} does not exist (anymore).")));
     }
-    let read = app_task(move || Ok(read_view(project, &repo))).await?;
+    let default = default_branch_of(shared, project).await?;
+    let read = app_task(move || Ok(read_view(project, &repo, default.as_deref()))).await?;
     let mut view = match read {
         Ok(view) => view,
         Err(why) => return Ok(problem(project, folder, why)),
@@ -95,12 +96,13 @@ pub async fn view(shared: &Arc<Shared>, project: ProjectId) -> Result<CodeView, 
 pub async fn diff(shared: &Arc<Shared>, project: ProjectId, branch: String) -> Result<CodeDiff, ProtocolError> {
     let folder = folder_of(shared, project).await?.ok_or_else(|| invalid("This project has no folder, so there is no repository to read."))?;
     let repo = PathBuf::from(folder);
-    app_task(move || Ok(read_diff(project, &repo, &branch))).await?
+    let default = default_branch_of(shared, project).await?;
+    app_task(move || Ok(read_diff(project, &repo, default.as_deref(), &branch))).await?
 }
 
 /// The git half of `code.diff` (blocking).
-fn read_diff(project: ProjectId, repo: &Path, branch: &str) -> Result<CodeDiff, ProtocolError> {
-    let state = repo_state(repo).map_err(invalid)?;
+fn read_diff(project: ProjectId, repo: &Path, default: Option<&str>, branch: &str) -> Result<CodeDiff, ProtocolError> {
+    let state = repo_state(repo, default).map_err(invalid)?;
     let head = known_branch(&state, branch)?.head.clone();
     let main = format!("{HEADS}{}", state.main);
     let theirs = format!("{HEADS}{branch}");
@@ -160,9 +162,10 @@ pub async fn write(shared: &Arc<Shared>, write: HostWrite) -> Result<CodeView, P
     };
     let folder = folder_of(shared, project).await?.ok_or_else(|| invalid("This project has no folder, so there is no repository to change."))?;
     let repo = PathBuf::from(folder);
+    let default = default_branch_of(shared, project).await?;
     let state = {
-        let repo = repo.clone();
-        app_task(move || repo_state(&repo).map_err(invalid)).await?
+        let (repo, default) = (repo.clone(), default.clone());
+        app_task(move || repo_state(&repo, default.as_deref()).map_err(invalid)).await?
     };
     // What the database says of each branch and branchless worktree, read before git is locked:
     // a run that starts in between is no different from one that starts right after.
@@ -172,19 +175,19 @@ pub async fn write(shared: &Arc<Shared>, write: HostWrite) -> Result<CodeView, P
     let sessions = storage_task(move || store.read(|c| aurelius_storage::code::session_worktrees(c, project))).await?;
     let loose_working: Vec<String> = state.worktrees.iter().filter(|w| w.branch.is_none() && working_at(&sessions, &w.path)).map(|w| w.path.clone()).collect();
     let busy = Busy { links, loose_working };
-    app_task(move || apply(&repo, write, &busy, Duration::from_millis(CODE_FETCH_TIMEOUT_MS))).await?;
+    app_task(move || apply(&repo, default.as_deref(), write, &busy, Duration::from_millis(CODE_FETCH_TIMEOUT_MS))).await?;
     view(shared, project).await
 }
 
 /// One write (blocking). A fetch runs without `quick::lock()`: it only writes remote refs and
 /// `FETCH_HEAD`, which no quick op touches, and it may wait on the network up to
 /// `fetch_deadline`. Every other write holds the lock.
-fn apply(repo: &Path, write: HostWrite, busy: &Busy, fetch_deadline: Duration) -> Result<(), ProtocolError> {
+fn apply(repo: &Path, default: Option<&str>, write: HostWrite, busy: &Busy, fetch_deadline: Duration) -> Result<(), ProtocolError> {
     if let HostWrite::CodeFetch { .. } = write {
         return fetch(repo, fetch_deadline);
     }
     let _git = quick::lock();
-    perform(repo, write, busy)
+    perform(repo, default, write, busy)
 }
 
 /// What the database says of who works where, for the refusals of a write.
@@ -230,6 +233,12 @@ fn invalid(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(ErrorCode::Validation, aurelius_runtime::redact::string(message.into()))
 }
 
+/// The workspace's own default branch (none: main, else master).
+async fn default_branch_of(shared: &Arc<Shared>, project: ProjectId) -> Result<Option<String>, ProtocolError> {
+    let store = shared.store().clone();
+    storage_task(move || store.read(|c| aurelius_storage::company::project_default_branch(c, project))).await
+}
+
 /// The project's folder; an unknown project is `NotFound`.
 async fn folder_of(shared: &Arc<Shared>, project: ProjectId) -> Result<Option<String>, ProtocolError> {
     let store = shared.store().clone();
@@ -266,16 +275,16 @@ struct RepoState {
 }
 
 /// Read what every write checks against. `Err`: why there is no repository to change.
-fn repo_state(repo: &Path) -> Result<RepoState, String> {
-    let main = quick::main_branch(repo).ok_or_else(|| quick::no_main_reason(repo))?.to_owned();
+fn repo_state(repo: &Path, default: Option<&str>) -> Result<RepoState, String> {
+    let main = quick::main_branch(repo, default)?;
     let worktrees = parse_worktrees(&read(repo, &["worktree", "list", "--porcelain"])?);
     let refs = parse_refs(&read(repo, &["for-each-ref", "--sort=-committerdate", REFS_FORMAT, HEADS])?);
     Ok(RepoState { main, worktrees, refs })
 }
 
 /// The git half of `code.get` (blocking). `Err`: the reason there is nothing to show.
-fn read_view(project: ProjectId, repo: &Path) -> Result<CodeView, String> {
-    let RepoState { main, worktrees, refs } = repo_state(repo)?;
+fn read_view(project: ProjectId, repo: &Path, default: Option<&str>) -> Result<CodeView, String> {
+    let RepoState { main, worktrees, refs } = repo_state(repo, default)?;
     let repo_path = repo.to_string_lossy().into_owned();
 
     let mut listed: Vec<CodeWorktree> = worktrees
@@ -435,9 +444,9 @@ fn same_path(a: &str, b: &str) -> bool {
 
 // ---- The writes (blocking, under `quick::lock()`) ----
 
-fn perform(repo: &Path, write: HostWrite, busy: &Busy) -> Result<(), ProtocolError> {
+fn perform(repo: &Path, default: Option<&str>, write: HostWrite, busy: &Busy) -> Result<(), ProtocolError> {
     // Read again under the lock: another write may have changed it since.
-    let state = repo_state(repo).map_err(invalid)?;
+    let state = repo_state(repo, default).map_err(invalid)?;
     match write {
         HostWrite::CodeFetch { .. } => Err(internal("a fetch runs outside the git lock (see apply)")),
         HostWrite::CodeMerge { branch, .. } => merge(repo, &state, &branch, busy),
@@ -548,7 +557,7 @@ fn merge(repo: &Path, state: &RepoState, branch: &str, busy: &Busy) -> Result<()
         Some(ticket) => format!("Merge {branch} (ticket #{})", ticket.number),
         None => format!("Merge {branch}"),
     };
-    match quick::merge_locked(repo, branch, &message) {
+    match quick::merge_locked(repo, Some(&state.main), branch, &message) {
         MergeOutcome::Merged(_) => Ok(()),
         MergeOutcome::NoCommits => Err(invalid(format!("Nothing to merge: {branch} has no commits that {} lacks.", state.main))),
         MergeOutcome::Failed { reason, files } => Err(invalid(merge_failure(branch, &reason, &files))),

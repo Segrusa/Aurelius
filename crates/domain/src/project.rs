@@ -6,6 +6,36 @@ use serde::{Deserialize, Serialize};
 
 pub const NAME_MAX: usize = 120;
 pub const DESCRIPTION_MAX: usize = 2_000;
+/// The longest default branch name a workspace may have.
+pub const DEFAULT_BRANCH_MAX: usize = 200;
+
+/// A workspace's default branch (`project.update { default_branch }`): trimmed, `None`
+/// when empty (main, else master, again). Refuses what git would not take as a branch
+/// name (`git check-ref-format --branch`), and a name that starts with `-`, so it can
+/// never be read as an option of a git command.
+pub fn valid_branch_name(name: &str) -> Result<Option<String>, DomainError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.chars().count() > DEFAULT_BRANCH_MAX {
+        return Err(DomainError::TooLong { field: "default_branch".into(), max: DEFAULT_BRANCH_MAX });
+    }
+    let refused = |detail: &str| Err(DomainError::OutOfRange { field: "default_branch".into(), detail: detail.into() });
+    if name.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')) {
+        return refused("a branch name has no spaces and none of ~ ^ : ? * [ \\");
+    }
+    if name.starts_with('-') || name == "@" || name.contains("..") || name.contains("@{") || name.contains("//") {
+        return refused("not a branch name git accepts");
+    }
+    if name.starts_with('/') || name.ends_with('/') || name.ends_with('.') {
+        return refused("a branch name does not start or end with / and does not end with .");
+    }
+    if name.split('/').any(|part| part.starts_with('.') || part.ends_with(".lock")) {
+        return refused("no part of a branch name starts with . or ends with .lock");
+    }
+    Ok(Some(name.to_owned()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -175,6 +205,24 @@ pub fn apply(state: Option<Project>, event: &ProjectEvent) -> Option<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_branch_is_trimmed_and_an_empty_one_clears_it() {
+        assert_eq!(valid_branch_name("  develop ").unwrap().as_deref(), Some("develop"));
+        assert_eq!(valid_branch_name("release/2026.11").unwrap().as_deref(), Some("release/2026.11"));
+        assert_eq!(valid_branch_name("   ").unwrap(), None);
+    }
+
+    #[test]
+    fn a_default_branch_git_would_refuse_or_read_as_an_option_is_refused() {
+        for bad in ["-Xours", "a b", "a..b", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b", "@", "a@{1}", "/a", "a/", "a.", "a//b", ".a", "a/.b", "a.lock", "a/b.lock/c"] {
+            assert!(matches!(valid_branch_name(bad), Err(DomainError::OutOfRange { .. })), "{bad}");
+        }
+        assert_eq!(
+            valid_branch_name(&"b".repeat(DEFAULT_BRANCH_MAX + 1)).unwrap_err(),
+            DomainError::TooLong { field: "default_branch".into(), max: DEFAULT_BRANCH_MAX }
+        );
+    }
 
     #[test]
     fn create_trims_and_requires_name() {

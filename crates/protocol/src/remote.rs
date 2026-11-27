@@ -294,6 +294,8 @@ fn command_needs(command: &Command) -> Needs {
         // login: setting one takes the right to approve, like the browser. Clearing it does not.
         Command::UpdateProject(p) if p.styleguide_url.as_deref().is_some_and(|u| !u.trim().is_empty()) => Needs::Cap(Approve),
         Command::UpdateTicket(t) if t.design_url.as_deref().is_some_and(|u| !u.trim().is_empty()) => Needs::Cap(Approve),
+        // The default branch decides what Aurelius merges into: the right to approve too.
+        Command::UpdateProject(p) if p.default_branch.is_some() => Needs::Cap(Approve),
         Command::CreateProject(_)
         | Command::RenameProject(_)
         | Command::SetProjectDescription(_)
@@ -810,7 +812,7 @@ mod tests {
     fn setting_a_design_link_takes_the_right_to_approve() {
         use aurelius_domain::company::UpdateProject;
         use aurelius_domain::ticket::UpdateTicket;
-        let project = |styleguide_url: Option<&str>| exec(Command::UpdateProject(UpdateProject { project_id: aurelius_domain::ProjectId::new(), dispatcher: None, styleguide_url: styleguide_url.map(str::to_owned) }));
+        let project = |styleguide_url: Option<&str>| exec(Command::UpdateProject(UpdateProject { project_id: aurelius_domain::ProjectId::new(), dispatcher: None, styleguide_url: styleguide_url.map(str::to_owned), default_branch: None }));
         let ticket = |design_url: Option<&str>| exec(Command::UpdateTicket(UpdateTicket { ticket_id: aurelius_domain::TicketId::new(), title: None, description: None, priority: None, labels: None, deadline_ms: None, clear_deadline: false, run: None, add_files: None, design_url: design_url.map(str::to_owned), confirm_secret: false }));
         let link = Some("https://claude.ai/artifact/abc");
         assert_eq!(required(&project(link)), cap(Capability::Approve));
@@ -819,6 +821,15 @@ mod tests {
             assert_eq!(required(&project(nothing)), cap(Capability::TaskControl), "{nothing:?}");
             assert_eq!(required(&ticket(nothing)), cap(Capability::TaskControl), "{nothing:?}");
         }
+    }
+
+    #[test]
+    fn changing_a_default_branch_takes_the_right_to_approve() {
+        use aurelius_domain::company::UpdateProject;
+        let project = |default_branch: Option<&str>| exec(Command::UpdateProject(UpdateProject { project_id: aurelius_domain::ProjectId::new(), dispatcher: None, styleguide_url: None, default_branch: default_branch.map(str::to_owned) }));
+        assert_eq!(required(&project(Some("develop"))), cap(Capability::Approve));
+        assert_eq!(required(&project(Some(""))), cap(Capability::Approve), "clearing it changes what is merged into too");
+        assert_eq!(required(&project(None)), cap(Capability::TaskControl));
     }
 
     #[test]

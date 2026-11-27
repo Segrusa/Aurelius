@@ -40,3 +40,17 @@ export function dispatcherWarning(
 export function archiveConfirmed(typed: string, name: string): boolean {
   return typed === name;
 }
+
+/** The server feature behind a workspace's own default branch. */
+export const DEFAULT_BRANCH_FEATURE = "default_branch";
+
+/** Save shows for a real change of the default branch; an empty field clears it (main again). */
+export function branchSavable(draft: string, saved: string | null | undefined): boolean {
+  return draft.trim() !== (saved ?? "");
+}
+
+/** The toast after a save: the branch new work starts from now. */
+export function branchSaved(branch: string): string {
+  const name = branch.trim();
+  return name ? `New work in this workspace starts from ${name}.` : "This workspace uses main (or master) again.";
+}

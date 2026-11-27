@@ -33,6 +33,10 @@ pub struct ProjectSummary {
     /// link only: runs read the artifact themselves. Left out when none and by older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub styleguide_url: Option<String>,
+    /// The workspace's default branch (feature `default_branch`); none: main, else master.
+    /// Left out when none and by older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -80,9 +80,18 @@ pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
     GIT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The project's main branch: the first of `MAIN_BRANCHES` that exists.
-pub fn main_branch(repo: &Path) -> Option<&'static str> {
-    MAIN_BRANCHES.into_iter().find(|b| branch_exists(repo, b))
+/// The project's main branch: the workspace's own default branch when it has one
+/// (`ProjectSummary::default_branch`), else the first of `MAIN_BRANCHES` that exists.
+/// `Err`: why there is none, in words a board member can act on.
+pub fn main_branch(repo: &Path, default: Option<&str>) -> Result<String, String> {
+    match default {
+        Some(branch) if branch_exists(repo, branch) => Ok(branch.to_owned()),
+        Some(branch) => Err(format!(
+            "the workspace's default branch {branch} does not exist in {}; make it there, or choose another one in the workspace's settings",
+            repo.display()
+        )),
+        None => MAIN_BRANCHES.into_iter().find(|b| branch_exists(repo, b)).map(str::to_owned).ok_or_else(|| no_main_reason(repo)),
+    }
 }
 
 /// Why `repo` has no main branch to start from, in words a board member can act on:
@@ -106,16 +115,16 @@ pub fn no_main_reason(repo: &Path) -> String {
 
 /// Make a worktree on its branch (a quick task's, a ticket's, a delegated part's, a task's
 /// or a session's, ticket #86): a new branch from `base` when that branch exists, else from
-/// the project's current main; or the branch as it is when it exists already (after a
+/// the project's current main (`main_branch` with the workspace's `default`); or the branch as it is when it exists already (after a
 /// restart or a cancel and a new start). Nothing happens when the worktree is there.
 /// Files put in its folder before it was made (uploads sent with a first message) are
 /// moved into the new worktree.
-pub fn ensure_worktree(repo: &Path, branch: &str, worktree: &Path, base: Option<&str>) -> Result<(), String> {
+pub fn ensure_worktree(repo: &Path, branch: &str, worktree: &Path, base: Option<&str>, default: Option<&str>) -> Result<(), String> {
     let _one = GIT.lock().unwrap_or_else(|e| e.into_inner());
     if worktree.join(".git").exists() {
         return Ok(());
     }
-    let main = main_branch(repo).ok_or_else(|| no_main_reason(repo))?;
+    let main = main_branch(repo, default)?;
     if let Some(parent) = worktree.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not make {}: {e}", parent.display()))?;
     }
@@ -131,7 +140,7 @@ pub fn ensure_worktree(repo: &Path, branch: &str, worktree: &Path, base: Option<
     let made = if branch_exists(repo, branch) {
         ok(repo, &["worktree", "add", &path, branch]).map(drop)
     } else {
-        let from = base.filter(|b| branch_exists(repo, b)).unwrap_or(main);
+        let from = base.filter(|b| branch_exists(repo, b)).unwrap_or(&main);
         ok(repo, &["worktree", "add", "-b", branch, &path, from]).map(drop)
     };
     // The waiting files go into the new worktree, or back where they were when it failed.
@@ -166,7 +175,7 @@ fn move_into(from: &Path, to: &Path) {
 /// folder leaves that branch (back to main), as git checks a branch out in one place only.
 /// Nothing when the folder is on another branch. `busy`: another run works in the folder
 /// now; then, or with uncommitted changes, the folder is left alone and `Err` says why.
-pub fn release_branch(repo: &Path, branch: &str, busy: bool) -> Result<(), String> {
+pub fn release_branch(repo: &Path, branch: &str, busy: bool, default: Option<&str>) -> Result<(), String> {
     let _one = lock();
     let head = ok(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
     if head.as_deref() != Some(branch) {
@@ -180,21 +189,25 @@ pub fn release_branch(repo: &Path, branch: &str, busy: bool) -> Result<(), Strin
         Ok(_) => return Err(format!("the project's folder is on {branch} with uncommitted changes; commit them on {branch} first, then send your message again")),
         Err(e) => return Err(e),
     }
-    let main = main_branch(repo).ok_or_else(|| no_main_reason(repo))?;
-    ok(repo, &["switch", "--no-guess", main]).map(drop)
+    let main = main_branch(repo, default)?;
+    ok(repo, &["switch", "--no-guess", &main]).map(drop)
 }
 
-/// Merge a quick task's branch into the project's main (`--no-ff`, the ticket's number in
-/// the message). Every failure leaves main as it was.
-pub fn merge(repo: &Path, branch: &str, message: &str) -> MergeOutcome {
+/// Merge a quick task's branch into the project's main (`main_branch` with the
+/// workspace's `default`; `--no-ff`, the ticket's number in the message). Every failure
+/// leaves main as it was.
+pub fn merge(repo: &Path, default: Option<&str>, branch: &str, message: &str) -> MergeOutcome {
     let _one = lock();
-    merge_locked(repo, branch, message)
+    merge_locked(repo, default, branch, message)
 }
 
 /// `merge` for a caller that holds `lock()` already (the Code tab's `code.merge`).
-pub(crate) fn merge_locked(repo: &Path, branch: &str, message: &str) -> MergeOutcome {
+pub(crate) fn merge_locked(repo: &Path, default: Option<&str>, branch: &str, message: &str) -> MergeOutcome {
     let failed = |reason: String, files: Vec<String>| MergeOutcome::Failed { reason, files };
-    let Some(main) = main_branch(repo) else { return failed(no_main_reason(repo), vec![]) };
+    let main = match main_branch(repo, default) {
+        Ok(main) => main,
+        Err(reason) => return failed(reason, vec![]),
+    };
     match ok(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
         Ok(head) if head == main => {}
         Ok(head) => return failed(format!("the project's folder is on the branch {head}, not on {main}"), vec![]),
@@ -300,14 +313,15 @@ pub(crate) async fn prepare_run(shared: &Arc<Shared>, conversation: Option<aurel
             _ => return Err("Aurelius could not read who works in the project's folder".into()),
         };
         let (repo, branch) = (place.repo.clone(), place.branch.clone());
-        let released = blocking(move || release_branch(&repo, &branch, busy)).await.unwrap_or_else(|| Err("the git work stopped".into()));
+        let default = place.main.clone();
+        let released = blocking(move || release_branch(&repo, &branch, busy, default.as_deref())).await.unwrap_or_else(|| Err("the git work stopped".into()));
         if let Err(e) = released {
             tracing::warn!(%conversation, error = %e, "could not move the work session out of the project's folder");
             return Err(format!("Aurelius could not move this session to a worktree of its own: {e}"));
         }
     }
-    let (repo, branch, worktree, base) = (place.repo.clone(), place.branch.clone(), place.worktree.clone(), place.base.clone());
-    let made = blocking(move || ensure_worktree(&repo, &branch, &worktree, base.as_deref())).await.unwrap_or_else(|| Err("the git work stopped".into()));
+    let (repo, branch, worktree, base, default) = (place.repo.clone(), place.branch.clone(), place.worktree.clone(), place.base.clone(), place.main.clone());
+    let made = blocking(move || ensure_worktree(&repo, &branch, &worktree, base.as_deref(), default.as_deref())).await.unwrap_or_else(|| Err("the git work stopped".into()));
     if let Err(e) = made {
         tracing::warn!(%conversation, error = %e, "could not make the run's worktree");
         return Err(format!("Aurelius could not make the worktree {} on {}: {e}", place.worktree.display(), place.branch));
@@ -342,7 +356,7 @@ pub async fn run_merge(shared: Arc<Shared>, job: queries::JobRow) {
     let outcome = match repo.clone() {
         Some(repo) => {
             let message = merge_message(&repo);
-            blocking(move || merge(&repo.folder, &repo.branch, &message))
+            blocking(move || merge(&repo.folder, repo.main.as_deref(), &repo.branch, &message))
                 .await
                 .unwrap_or_else(|| MergeOutcome::Failed { reason: "the merge stopped unexpectedly".into(), files: vec![] })
         }
@@ -384,8 +398,8 @@ pub async fn run_cleanup(shared: Arc<Shared>, job: queries::JobRow) {
         let s = shared.clone();
         let places = blocking(move || s.service.ticket_worktrees(ticket)).await.and_then(Result::ok).unwrap_or_default();
         for place in places {
-            let (repo, branch, worktree) = (place.repo.clone(), place.branch.clone(), place.worktree.clone());
-            if let Some(Err(reason)) = blocking(move || remove_worktree(&repo, &branch, &worktree)).await {
+            let (repo, branch, worktree, default) = (place.repo.clone(), place.branch.clone(), place.worktree.clone(), place.main.clone());
+            if let Some(Err(reason)) = blocking(move || remove_worktree(&repo, &branch, &worktree, default.as_deref())).await {
                 tracing::warn!(%ticket, worktree = %place.worktree.display(), error = %reason, "kept a ticket's worktree");
             }
         }
@@ -396,7 +410,7 @@ pub async fn run_cleanup(shared: Arc<Shared>, job: queries::JobRow) {
 /// Remove a done or cancelled ticket's worktree (ticket #86), but only a clean one: work
 /// that was never committed stays where it is, and `Err` says so. The branch goes only
 /// when it has nothing of its own (`git branch -d`); one with work stays for the Code tab.
-pub fn remove_worktree(repo: &Path, branch: &str, worktree: &Path) -> Result<(), String> {
+pub fn remove_worktree(repo: &Path, branch: &str, worktree: &Path, default: Option<&str>) -> Result<(), String> {
     let _one = lock();
     if worktree.join(".git").exists() {
         match ok(worktree, &["status", "--porcelain"]) {
@@ -408,15 +422,15 @@ pub fn remove_worktree(repo: &Path, branch: &str, worktree: &Path) -> Result<(),
         ok(repo, &["worktree", "remove", "--force", &worktree.to_string_lossy()])?;
     }
     let _ = ok(repo, &["worktree", "prune"]);
-    if branch_exists(repo, branch) && !has_own_commits(repo, branch) {
+    if branch_exists(repo, branch) && !has_own_commits(repo, branch, default) {
         let _ = ok(repo, &["branch", "-D", "--end-of-options", branch]);
     }
     Ok(())
 }
 
 /// Whether `branch` has commits that main has not.
-fn has_own_commits(repo: &Path, branch: &str) -> bool {
-    let Some(main) = main_branch(repo) else { return true };
+fn has_own_commits(repo: &Path, branch: &str, default: Option<&str>) -> bool {
+    let Ok(main) = main_branch(repo, default) else { return true };
     ok(repo, &["rev-list", "--count", &format!("refs/heads/{main}..refs/heads/{branch}"), "--"]).map_or(true, |n| n != "0")
 }
 
