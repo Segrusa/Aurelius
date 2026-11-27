@@ -4866,6 +4866,11 @@ export type ProjectStatus =
 
 export interface ProjectSummary {
   created_at_ms: number;
+  /**
+   * The workspace's default branch (feature `default_branch`); none: main, else master.
+   * Left out when none and by older servers.
+   */
+  default_branch?: string | null;
   description?: string | null;
   /**
    * The project's own dispatcher for tickets; none: the company's (B5).
@@ -7284,6 +7289,12 @@ export interface UpdateIdea {
  * employee: the company's dispatcher again.
  */
 export interface UpdateProject {
+  /**
+   * The workspace's default branch (feature `default_branch`): new worktrees start
+   * from it, merges go into it, the Code tab compares with it. An empty text clears it
+   * (main, else master). `project::valid_branch_name`.
+   */
+  default_branch?: string | null;
   dispatcher?: SetDispatcher | null;
   project_id: string;
   /**

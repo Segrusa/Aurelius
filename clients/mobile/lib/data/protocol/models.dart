@@ -14920,6 +14920,7 @@ enum ProjectStatus {
 final class ProjectSummary {
   const ProjectSummary({
     required this.createdAtMs,
+    this.defaultBranch,
     this.description,
     this.dispatcherEmployeeId,
     required this.employeesActive,
@@ -14932,6 +14933,9 @@ final class ProjectSummary {
   });
 
   final int createdAtMs;
+  /// The workspace's default branch (feature `default_branch`); none: main, else master.
+  /// Left out when none and by older servers.
+  final String? defaultBranch;
   final String? description;
   /// The project's own dispatcher for tickets; none: the company's (B5).
   final String? dispatcherEmployeeId;
@@ -14949,6 +14953,7 @@ final class ProjectSummary {
 
   factory ProjectSummary.fromJson(Map<String, dynamic> json) => ProjectSummary(
     createdAtMs: (json['created_at_ms'] as num).toInt(),
+    defaultBranch: (json['default_branch'] == null ? null : (json['default_branch'] as String)),
     description: (json['description'] == null ? null : (json['description'] as String)),
     dispatcherEmployeeId: (json['dispatcher_employee_id'] == null ? null : (json['dispatcher_employee_id'] as String)),
     employeesActive: (json['employees_active'] as num).toInt(),
@@ -14962,6 +14967,7 @@ final class ProjectSummary {
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'created_at_ms': createdAtMs,
+    if (defaultBranch != null) 'default_branch': defaultBranch,
     if (description != null) 'description': description,
     if (dispatcherEmployeeId != null) 'dispatcher_employee_id': dispatcherEmployeeId,
     'employees_active': employeesActive,
@@ -21202,11 +21208,16 @@ final class UpdateIdea {
 /// employee: the company's dispatcher again.
 final class UpdateProject {
   const UpdateProject({
+    this.defaultBranch,
     this.dispatcher,
     required this.projectId,
     this.styleguideUrl,
   });
 
+  /// The workspace's default branch (feature `default_branch`): new worktrees start
+  /// from it, merges go into it, the Code tab compares with it. An empty text clears it
+  /// (main, else master). `project::valid_branch_name`.
+  final String? defaultBranch;
   final SetDispatcher? dispatcher;
   final String projectId;
   /// The workspace's styleguide: a Claude Design artifact link
@@ -21214,12 +21225,14 @@ final class UpdateProject {
   final String? styleguideUrl;
 
   factory UpdateProject.fromJson(Map<String, dynamic> json) => UpdateProject(
+    defaultBranch: (json['default_branch'] == null ? null : (json['default_branch'] as String)),
     dispatcher: (json['dispatcher'] == null ? null : SetDispatcher.fromJson(json['dispatcher'] as Map<String, dynamic>)),
     projectId: (json['project_id'] as String),
     styleguideUrl: (json['styleguide_url'] == null ? null : (json['styleguide_url'] as String)),
   );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+    if (defaultBranch != null) 'default_branch': defaultBranch,
     if (dispatcher != null) 'dispatcher': dispatcher?.toJson(),
     'project_id': projectId,
     if (styleguideUrl != null) 'styleguide_url': styleguideUrl,
