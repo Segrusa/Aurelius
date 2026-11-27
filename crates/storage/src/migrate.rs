@@ -92,6 +92,7 @@ pub const MIGRATIONS: &[Migration] = &[
     plain(51, include_str!("../../../migrations/0051_rail_pins.sql")),
     plain(53, include_str!("../../../migrations/0053_code_review.sql")),
     plain(54, include_str!("../../../migrations/0054_user_run_defaults.sql")),
+    plain(55, include_str!("../../../migrations/0055_project_default_branch.sql")),
 ];
 
 /// The last schema of protocol 2 (managers per project). The v0.6 import writes

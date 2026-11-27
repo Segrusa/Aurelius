@@ -309,7 +309,10 @@ mod schema50_tests;
 mod schema51_tests;
 #[cfg(test)]
 mod schema53_tests;
+#[cfg(test)]
 mod schema54_tests;
+#[cfg(test)]
+mod schema55_tests;
 #[cfg(test)]
 mod session_history_tests;
 #[cfg(test)]

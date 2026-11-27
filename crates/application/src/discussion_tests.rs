@@ -1557,7 +1557,7 @@ fn audience_of(s: &Setup, channel: Option<ConversationId>, reader: Option<UserId
 }
 
 fn set_dispatcher(s: &Setup, employee: EmployeeId) {
-    exec(s, Command::UpdateProject(UpdateProject { styleguide_url: None, project_id: s.project, dispatcher: Some(SetDispatcher { employee_id: Some(employee) }) })).unwrap();
+    exec(s, Command::UpdateProject(UpdateProject { styleguide_url: None, default_branch: None, project_id: s.project, dispatcher: Some(SetDispatcher { employee_id: Some(employee) }) })).unwrap();
 }
 
 #[test]

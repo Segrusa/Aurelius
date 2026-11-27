@@ -175,10 +175,33 @@ fn a_branch_named_like_an_option_merges_exactly_its_commit_and_never_mains_upstr
     let work = loose_commit(&repo, "dash.txt", "the branch's work");
     run(&repo, &["update-ref", "refs/heads/-Xours", &work]);
 
-    perform(&repo, merge_of("-Xours"), &nobody()).unwrap();
+    perform(&repo, None, merge_of("-Xours"), &nobody()).unwrap();
     assert_eq!(run(&repo, &["rev-parse", "main^2"]), work, "the branch's commit is merged");
     assert!(!is_ancestor(&repo, &upstream, "main"), "origin/main never reaches main");
     assert_eq!(run(&repo, &["log", "-1", "--format=%s", "main"]), "Merge -Xours", "the message keeps the short name");
+}
+
+#[test]
+fn a_workspace_default_branch_is_the_main_the_code_tab_shows_compares_with_and_merges_into() {
+    let (_dir, repo) = repo();
+    run(&repo, &["switch", "--quiet", "-c", "develop"]);
+    commit(&repo, "dev.txt", "develop's own");
+    run(&repo, &["switch", "--quiet", "-c", "feat/x"]);
+    let work = commit(&repo, "x.txt", "the branch");
+    run(&repo, &["switch", "--quiet", "develop"]);
+
+    let view = read_view(ProjectId::new(), &repo, Some("develop")).unwrap();
+    assert_eq!(view.main_branch.as_deref(), Some("develop"));
+    assert_eq!(view.branches.first().map(|b| b.name.as_str()), Some("develop"), "listed first, as main was");
+    let feat = view.branches.iter().find(|b| b.name == "feat/x").unwrap();
+    assert_eq!((feat.behind, feat.ahead), (0, 1), "counted against develop, not main");
+
+    perform(&repo, Some("develop"), merge_of("feat/x"), &nobody()).unwrap();
+    assert_eq!(run(&repo, &["rev-parse", "develop^2"]), work, "merged into develop");
+    assert!(!is_ancestor(&repo, &work, "main"), "main is untouched");
+
+    let gone = read_view(ProjectId::new(), &repo, Some("release")).unwrap_err();
+    assert!(gone.contains("default branch release does not exist"), "{gone}");
 }
 
 #[test]
@@ -190,7 +213,7 @@ fn a_tag_named_like_the_branch_does_not_shadow_it_in_a_merge() {
     let work = commit(&repo, "x.txt", "the branch");
     run(&repo, &["switch", "--quiet", "main"]);
 
-    perform(&repo, merge_of("feat/x"), &nobody()).unwrap();
+    perform(&repo, None, merge_of("feat/x"), &nobody()).unwrap();
     assert_eq!(run(&repo, &["rev-parse", "main^2"]), work);
     assert!(!is_ancestor(&repo, &other, "main"), "the tag's commit stays out");
 }
@@ -201,7 +224,7 @@ fn a_branch_named_like_an_option_can_be_deleted_with_force() {
     let work = loose_commit(&repo, "x.txt", "unmerged");
     run(&repo, &["update-ref", "refs/heads/-x", &work]);
     let delete = HostWrite::CodeDeleteBranch { project_id: ProjectId::new(), branch: "-x".into(), force: true };
-    perform(&repo, delete, &nobody()).unwrap();
+    perform(&repo, None, delete, &nobody()).unwrap();
     assert!(!quick::git(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/-x"]).unwrap().status.success(), "the branch is gone");
 }
 
@@ -216,7 +239,7 @@ fn a_fetch_from_a_remote_that_never_answers_ends_at_its_deadline_and_leaves_the_
         let repo = repo.clone();
         std::thread::spawn(move || {
             let started = Instant::now();
-            let result = apply(&repo, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), deadline);
+            let result = apply(&repo, None, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), deadline);
             (result, started.elapsed())
         })
     };
@@ -246,7 +269,7 @@ fn reading_the_view_never_writes_the_index_of_a_worktree_that_needs_a_refresh() 
     file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
     let before = std::fs::read(&index).unwrap();
 
-    let view = read_view(ProjectId::new(), &repo).unwrap();
+    let view = read_view(ProjectId::new(), &repo, None).unwrap();
     let listed = view.worktrees.iter().find(|w| w.branch.as_deref() == Some("feat/x")).unwrap();
     assert_eq!(listed.changed_count, 0, "an unchanged file is no change");
     assert!(std::fs::read(&index).unwrap() == before, "the index is never written, so index.lock is never taken");
@@ -280,7 +303,7 @@ fn a_git_line_that_reaches_the_client_is_redacted() {
     let (dir, repo) = repo();
     let remote = dir.path().join(token);
     run(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
-    let e = apply(&repo, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(30)).expect_err("no repository there");
+    let e = apply(&repo, None, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(30)).expect_err("no repository there");
     assert!(e.message.starts_with("The fetch failed"), "{}", e.message);
     assert!(!e.message.contains(token), "{}", e.message);
     let shown = problem(ProjectId::new(), String::new(), format!("fatal: {token}"));
@@ -298,7 +321,7 @@ fn a_fetch_uses_the_repositorys_own_ssh_command() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     run(&repo, &["remote", "add", "origin", "ssh://git@example.invalid/x.git"]);
     run(&repo, &["config", "core.sshCommand", &script.to_string_lossy()]);
-    let result = apply(&repo, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(20));
+    let result = apply(&repo, None, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(20));
     assert_eq!(result.expect_err("the script fails the fetch").code, ErrorCode::Validation);
     assert!(marker.exists(), "the repository's core.sshCommand ran, not ours");
 }
@@ -325,7 +348,7 @@ fn a_stopped_fetch_of_two_silent_remotes_leaves_no_git_running() {
     run(&repo, &["remote", "add", "a", &format!("git://127.0.0.1:{}/repo.git", a.local_addr().unwrap().port())]);
     run(&repo, &["remote", "add", "b", &format!("git://127.0.0.1:{}/repo.git", b.local_addr().unwrap().port())]);
     let started = Instant::now();
-    let e = apply(&repo, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(2)).expect_err("stopped");
+    let e = apply(&repo, None, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(2)).expect_err("stopped");
     assert_eq!(e.message, "The fetch did not finish within 2 s.");
     assert!(started.elapsed() < Duration::from_secs(4), "one deadline for every remote, took {:?}", started.elapsed());
     std::thread::sleep(Duration::from_millis(500));
@@ -359,7 +382,7 @@ fn a_failing_remote_does_not_stop_the_next_one_and_a_skipped_one_is_left_out() {
     run(&repo, &["remote", "add", "d", &good.to_string_lossy()]);
     run(&repo, &["remote", "add", "e", &good.to_string_lossy()]);
     std::fs::OpenOptions::new().append(true).open(repo.join(".git/config")).and_then(|mut f| std::io::Write::write_all(&mut f, b"[remote \"d\"]\n\tskipFetchAll\n[remote \"e\"]\n\tskipFetchAll = 2\n")).unwrap();
-    let e = apply(&repo, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(20)).expect_err("a failed");
+    let e = apply(&repo, None, HostWrite::CodeFetch { project_id: ProjectId::new() }, &nobody(), Duration::from_secs(20)).expect_err("a failed");
     assert!(e.message.starts_with("The fetch failed for a: "), "{}", e.message);
     assert!(!e.message.contains("b:"), "b was fetched: {}", e.message);
     assert!(!run(&repo, &["for-each-ref", "refs/remotes/b"]).is_empty(), "b fetched after a failed");
@@ -468,7 +491,7 @@ fn a_branchs_diff_holds_what_it_committed_and_what_its_worktree_did_not() {
     run(&repo, &["worktree", "add", "--quiet", &wt.to_string_lossy(), "feat/x"]);
     std::fs::write(wt.join("added.txt"), "new file\nnot committed\n").unwrap();
 
-    let diff = read_diff(ProjectId::new(), &repo, "feat/x").unwrap();
+    let diff = read_diff(ProjectId::new(), &repo, None, "feat/x").unwrap();
     let files: Vec<_> = diff.files.iter().map(|f| (f.path.as_str(), f.status, f.uncommitted)).collect();
     assert_eq!(files, vec![("added.txt", CodeFileStatus::Added, false), ("readme.md", CodeFileStatus::Modified, false), ("added.txt", CodeFileStatus::Modified, true)]);
     assert_eq!(diff.head, run(&repo, &["rev-parse", "refs/heads/feat/x"]));
@@ -476,7 +499,7 @@ fn a_branchs_diff_holds_what_it_committed_and_what_its_worktree_did_not() {
     assert_eq!(diff.files[1].hunks[0].lines, vec!["-base", "+changed on the branch"]);
     assert!(!diff.truncated);
 
-    let unknown = read_diff(ProjectId::new(), &repo, "nope").expect_err("unknown branch");
+    let unknown = read_diff(ProjectId::new(), &repo, None, "nope").expect_err("unknown branch");
     assert_eq!(unknown.code, ErrorCode::NotFound);
 }
 
@@ -491,11 +514,11 @@ fn the_view_says_which_files_a_merge_into_main_would_conflict_on() {
     commit(&repo, "fresh.txt", "ahead only");
     run(&repo, &["switch", "--quiet", "main"]);
     let before = run(&repo, &["rev-parse", "HEAD"]);
-    let fresh = read_view(ProjectId::new(), &repo).unwrap();
+    let fresh = read_view(ProjectId::new(), &repo, None).unwrap();
     assert_eq!(fresh.branches.iter().find(|b| b.name == "fresh").unwrap().conflicts, Some(vec![]), "up to date with main: nothing to check");
     commit(&repo, "readme.md", "main's words");
 
-    let view = read_view(ProjectId::new(), &repo).unwrap();
+    let view = read_view(ProjectId::new(), &repo, None).unwrap();
     let of = |name: &str| view.branches.iter().find(|b| b.name == name).unwrap().conflicts.clone();
     assert_eq!(of("clash"), Some(vec!["readme.md".to_owned()]));
     assert_eq!(of("clean"), Some(vec![]));

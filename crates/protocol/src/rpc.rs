@@ -510,6 +510,12 @@ pub mod feature {
     /// defaults of the board member whose login a ticket uses, for the label
     /// "Kim's default · Sonnet 5.5". A client without it shows "Kim's default".
     pub const RUN_DEFAULTS_OF: &str = "run_defaults_of";
+    /// A workspace's own default branch (protocol 5, additive):
+    /// `ProjectSummary::default_branch` and `project.update { default_branch }` (an empty
+    /// text clears it). New worktrees start from it, merges go into it and the Code tab
+    /// compares with it; none: main, else master. A client without this feature does not
+    /// offer the field (an older server ignores it).
+    pub const DEFAULT_BRANCH: &str = "default_branch";
 }
 
 /// Every feature this build has.
@@ -580,6 +586,7 @@ pub const FEATURES: &[&str] = &[
     feature::USER_RUN_DEFAULTS,
     feature::TICKET_FROM_SESSION,
     feature::RUN_DEFAULTS_OF,
+    feature::DEFAULT_BRANCH,
 ];
 
 /// The answer of `command.applied`.
