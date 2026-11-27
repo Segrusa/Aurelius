@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   archiveConfirmed,
+  branchSavable,
+  branchSaved,
   DESCRIPTION_MAX,
   descriptionCounter,
   dispatcherWarning,
@@ -54,5 +56,23 @@ describe("archiveConfirmed", () => {
     expect(archiveConfirmed("Aurelius", "Aurelius")).toBe(true);
     expect(archiveConfirmed("aurelius", "Aurelius")).toBe(false);
     expect(archiveConfirmed("", "Aurelius")).toBe(false);
+  });
+});
+
+describe("branchSavable", () => {
+  it("is false while the branch is unchanged or only differs by spaces", () => {
+    expect(branchSavable(" develop ", "develop")).toBe(false);
+    expect(branchSavable("  ", null)).toBe(false);
+  });
+  it("is true for a new branch and for clearing one", () => {
+    expect(branchSavable("develop", null)).toBe(true);
+    expect(branchSavable("", "develop")).toBe(true);
+  });
+});
+
+describe("branchSaved", () => {
+  it("names the branch new work starts from, or main again when cleared", () => {
+    expect(branchSaved(" develop ")).toBe("New work in this workspace starts from develop.");
+    expect(branchSaved("")).toBe("This workspace uses main (or master) again.");
   });
 });
