@@ -446,6 +446,50 @@ async fn clean(shared: &Arc<Shared>, repo: QuickRepo) {
     }
 }
 
+/// A new project's folder ready for worktrees: a git repository on main with a first
+/// commit. Best effort: a failure is logged and the project stays as it was made.
+pub(crate) async fn prepare_project_repo(shared: &Arc<Shared>, project: aurelius_domain::ProjectId) {
+    let store = shared.store().clone();
+    let Some(folder) = blocking(move || store.read(|c| aurelius_storage::files::project_folder(c, project))).await.and_then(Result::ok).flatten() else {
+        return;
+    };
+    let path = folder.clone();
+    if let Some(Err(reason)) = blocking(move || ensure_repo(Path::new(&path))).await {
+        tracing::warn!(%project, %folder, error = %reason, "could not make the project's folder a git repository");
+    }
+}
+
+/// Make `folder` a git repository on `main` when it is none, and give a repository there
+/// without a commit its first one (the files in the folder, as `.gitignore` allows), since
+/// worktrees need a commit to start from. A folder inside another repository, or a
+/// repository with commits, is left as it is.
+pub fn ensure_repo(folder: &Path) -> Result<(), String> {
+    let _one = GIT.lock().unwrap_or_else(|e| e.into_inner());
+    match git(folder, &["rev-parse", "--show-toplevel"]) {
+        Err(e) => return Err(format!("git could not run: {e}")),
+        Ok(out) if out.status.success() => {
+            let top = std::fs::canonicalize(text(&out)).map_err(|e| e.to_string())?;
+            let here = std::fs::canonicalize(folder).map_err(|e| e.to_string())?;
+            if top != here {
+                return Ok(());
+            }
+        }
+        Ok(_) => {
+            ok(folder, &["init", "--quiet"])?;
+            ok(folder, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+        }
+    }
+    if git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok_and(|o| o.status.success()) {
+        return Ok(());
+    }
+    ok(folder, &["add", "--all"])?;
+    // Without a name and e-mail of the user's own, git refuses to commit.
+    let known = ok(folder, &["config", "user.email"]).is_ok_and(|e| !e.is_empty()) && ok(folder, &["config", "user.name"]).is_ok_and(|n| !n.is_empty());
+    let mut args = if known { Vec::new() } else { vec!["-c", "user.name=Aurelius", "-c", "user.email=aurelius@localhost"] };
+    args.extend(["commit", "--quiet", "--allow-empty", "--no-gpg-sign", "--no-verify", "-m", "First commit"]);
+    ok(folder, &args).map(|_| ())
+}
+
 #[cfg(test)]
 #[path = "quick_tests.rs"]
 mod tests;

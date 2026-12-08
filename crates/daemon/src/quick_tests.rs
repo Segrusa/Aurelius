@@ -42,6 +42,51 @@ fn head(repo: &Path) -> String {
 }
 
 #[test]
+fn a_new_project_folder_becomes_a_repository_on_main_with_its_files_in_a_first_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("project");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("notes.md"), "hello\n").unwrap();
+    ensure_repo(&folder).unwrap();
+    assert_eq!(run(&folder, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(run(&folder, &["ls-files"]), "notes.md");
+    assert_eq!(main_branch(&folder, None).unwrap(), "main");
+    // Again: nothing changes.
+    let first = head(&folder);
+    ensure_repo(&folder).unwrap();
+    assert_eq!(head(&folder), first);
+}
+
+#[test]
+fn an_empty_folder_and_a_repository_without_a_commit_get_a_first_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    ensure_repo(&empty).unwrap();
+    assert!(!head(&empty).is_empty());
+
+    let unborn = dir.path().join("unborn");
+    fs::create_dir_all(&unborn).unwrap();
+    run(&unborn, &["init", "--quiet", "--initial-branch=main"]);
+    ensure_repo(&unborn).unwrap();
+    assert!(!head(&unborn).is_empty());
+}
+
+#[test]
+fn a_repository_with_commits_and_a_folder_inside_one_are_left_alone() {
+    let (_dir, repo, _) = repo();
+    let before = head(&repo);
+    fs::write(repo.join("new.md"), "x\n").unwrap();
+    ensure_repo(&repo).unwrap();
+    assert_eq!(head(&repo), before);
+    let inner = repo.join("sub");
+    fs::create_dir_all(&inner).unwrap();
+    ensure_repo(&inner).unwrap();
+    assert!(!inner.join(".git").exists());
+    assert_eq!(head(&repo), before);
+}
+
+#[test]
 fn a_worktree_is_made_on_a_new_branch_from_main_and_again_after_it_is_gone() {
     let (_dir, repo, worktree) = repo();
     ensure_worktree(&repo, BRANCH, &worktree, None, None).unwrap();

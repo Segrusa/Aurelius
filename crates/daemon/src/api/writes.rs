@@ -154,6 +154,10 @@ async fn domain(shared: &Arc<Shared>, ctx: CommandContext, key: CommandId, expec
     let receipt = committed.receipt;
     if !receipt.replayed {
         stop_runs(shared, &receipt.result, interrupt).await;
+        // A new project's folder becomes a git repository with a first commit.
+        if let CommandResult::ProjectCreated { project_id, .. } = &receipt.result {
+            crate::quick::prepare_project_repo(shared, *project_id).await;
+        }
     }
     shared.publish(committed.notices);
     shared.follow_up(committed.followups);
